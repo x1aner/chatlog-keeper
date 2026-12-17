@@ -59,6 +59,7 @@ _WECHAT_APPLICATION_GROUP_ALLOWLIST = frozenset({_WECHAT_APPLICATION_IDENTIFIER}
 class _WeChatAdHocPolicy:
     may_omit_team_identifier: bool = False
     allow_xplayer_registration: bool = False
+    allow_capture_tmp_read_write: bool = False
 
 
 # Keys are the signed bundle's Info.plist pair, not the Sparkle feed version.
@@ -71,6 +72,15 @@ _WECHAT_AD_HOC_POLICIES = {
     ("4.1.13", "269579"): _WeChatAdHocPolicy(may_omit_team_identifier=True),
     ("4.1.15", "270100"): _WeChatAdHocPolicy(True, True),
     ("4.1.15", "270102"): _WeChatAdHocPolicy(True, True),
+    # WeChat 4.2.0 (270390), checked on 2026-12-17: the bundle carries the
+    # same identity shape as 4.1.15 (application identifier + application
+    # group, no com.apple.developer.team-identifier claim).  XPlayer is still
+    # present and uses the same PID-suffixed Mach rendezvous service.  The
+    # 4.2.0 sandbox additionally denies dyld opening the capture library
+    # staged in the app container's Data/tmp directory (observed log:
+    # "file system sandbox blocked open()"), so that one directory needs a
+    # scoped read-write temporary exception.
+    ("4.2.0", "270390"): _WeChatAdHocPolicy(True, True, True),
 }
 _WECHAT_AD_HOC_SUPPORTED_CLIENTS = frozenset(_WECHAT_AD_HOC_POLICIES)
 _WECHAT_MACH_REGISTER_ENTITLEMENT = (
@@ -88,6 +98,14 @@ _WECHAT_AD_HOC_STRIPPED_ENTITLEMENTS = frozenset(
         "com.apple.developer.team-identifier",
         "com.apple.security.application-groups",
     }
+)
+_WECHAT_CAPTURE_TMP_ENTITLEMENT = (
+    "com.apple.security.temporary-exception.files.home-relative-path.read-write"
+)
+_WECHAT_CAPTURE_TMP_HOME_RELATIVE_PATH = (
+    # Temporary-exception path syntax: a leading slash marks the path as a
+    # home-relative path, and a trailing slash marks a directory subtree.
+    "/Library/Containers/com.tencent.xinWeChat/Data/tmp/"
 )
 _WECHAT_AD_HOC_UNSUPPORTED_ENTITLEMENTS = frozenset(
     {
@@ -512,6 +530,14 @@ def _debug_copy_entitlements(
             expected[_WECHAT_MACH_REGISTER_ENTITLEMENT].append(
                 f"{_WECHAT_APPLICATION_IDENTIFIER}.XPlayerMachPortRendezvousServer.*"
             )
+        if policy.allow_capture_tmp_read_write:
+            # macOS 27 / WeChat 4.2.0 blocks dyld's open() of the capture
+            # library staged in <container>/Data/tmp.  Grant only that
+            # directory (and its subtree) so the observer can load and reach
+            # the same-user FIFO next to it.  No wider path is exposed.
+            expected[_WECHAT_CAPTURE_TMP_ENTITLEMENT] = [
+                _WECHAT_CAPTURE_TMP_HOME_RELATIVE_PATH
+            ]
     expected[_GET_TASK_ALLOW_ENTITLEMENT] = True
     return expected
 
